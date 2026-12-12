@@ -1,0 +1,75 @@
+name: 行业早报
+on:
+  schedule:
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+    inputs:
+      date:
+        description: 可选，补跑的北京时间日期 YYYY-MM-DD
+        type: string
+
+concurrency:
+  group: industry-brief
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - name: 离线测试
+        run: |
+          python -m unittest discover -s tests -v
+          node --test tests/middleware.test.js
+      - name: 恢复上一份归档
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=industry-brief-archive" \
+            --jq '.artifacts | map(select(.expired == false)) | sort_by(.created_at) | last | .workflow_run.id // empty')"
+          if [ -n "$run_id" ]; then
+            gh run download "$run_id" -n industry-brief-archive -D .cache/archive
+          fi
+      - name: 抓取与构建
+        env:
+          ZHIPU_API_KEY: ${{ secrets.ZHIPU_API_KEY }}
+          REPORT_DATE: ${{ inputs.date }}
+        run: |
+          if [ -n "$REPORT_DATE" ]; then
+            python -m brief --date "$REPORT_DATE"
+          else
+            python -m brief
+          fi
+      - name: 保存归档
+        uses: actions/upload-artifact@v6
+        with:
+          name: industry-brief-archive
+          path: .cache/archive/*.json
+          include-hidden-files: true
+          retention-days: 30
+          if-no-files-found: error
+      - name: 保存静态网页
+        uses: actions/upload-artifact@v6
+        with:
+          name: industry-brief-site
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error
+      - name: 发布到独立 Cloudflare Pages 项目
+        if: ${{ vars.CF_PAGES_PROJECT != '' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_PAGES_PROJECT: ${{ vars.CF_PAGES_PROJECT }}
+          PRODUCTION_BRANCH: ${{ github.event.repository.default_branch }}
+        run: npx --yes wrangler@4 pages deploy dist --project-name "$CF_PAGES_PROJECT" --branch "$PRODUCTION_BRANCH"

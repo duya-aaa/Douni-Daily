@@ -1,0 +1,11 @@
+.env*
+.venv/
+__pycache__/
+*.pyc
+.cache/
+.pytest_cache/
+.tmp/
+*.tmp
+dist/
+node_modules/
+.wrangler/

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>行业早报 · $day</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="filter.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="masthead">
+      <div class="brand-group">
+        <a class="brand" href="index.html">
+          <span class="brand-mark" aria-hidden="true">早</span>
+          <span class="brand-text">
+            <strong>行业早报</strong>
+            <small><time datetime="$day">$day</time> · $weekday · 北京时间 08:00 · 共 $total 条精选</small>
+          </span>
+        </a>
+      </div>
+      <details class="archive-menu">
+        <summary>历史归档 · $day</summary>
+        <ul>$archive</ul>
+      </details>
+    </header>
+    <main>
+      <nav class="filter-bar" aria-label="板块筛选" hidden>$filters</nav>
+      $content
+    </main>
+    <footer class="site-footer">
+      <span>行业早报 · 纯阅读静态版（不写入任何任务系统）</span>
+      <span>保留近 30 日归档</span>
+    </footer>
+  </div>
+</body>
+</html>
