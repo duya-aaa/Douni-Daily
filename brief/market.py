@@ -1,5 +1,8 @@
+import re
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from html import unescape
+from html.parser import HTMLParser
 from time import sleep
 from typing import Any, Callable
 from urllib.parse import quote, urlencode
@@ -15,6 +18,56 @@ INDICES = (
 TROY_OUNCE = Decimal("31.1034768")
 INDEX_REQUEST_DELAY = 0.4
 TENCENT_DAILY = "腾讯历史日线"
+CFM_URL = "https://www.chinaflashmarket.com/"
+MEMORYINDEX_URL = "https://memoryindex.io/ram-prices"
+CFM_ITEMS = (
+    ("ddrchannel", "DDR5 UDIMM 16GB 5600", "渠道 DDR5 16GB", "5600 渠道本周价 · 美元"),
+    ("ssdchannel", "SSD(PCIe 4.0) 1TB", "渠道 1TB SSD", "PCIe 4.0 渠道本周价 · 美元"),
+)
+MEMORYINDEX_ITEMS = (
+    ("RTL-32G", "海外零售 DDR5 32G", "6000 C30 套条均价 · 美元"),
+    ("NAND-TLC-512G", "512Gb TLC 闪存颗粒", "NAND 现货参考 · 美元"),
+)
+
+
+class _TableParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.rows: list[list[str]] = []
+        self._row: list[str] | None = None
+        self._cell: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "tr":
+            self._row = []
+        elif tag in {"th", "td"} and self._row is not None:
+            self._cell = []
+
+    def handle_data(self, data: str) -> None:
+        if self._cell is not None:
+            self._cell.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in {"th", "td"} and self._row is not None and self._cell is not None:
+            self._row.append(" ".join("".join(self._cell).split()))
+            self._cell = None
+        elif tag == "tr" and self._row is not None:
+            if any(self._row):
+                self.rows.append(self._row)
+            self._row = None
+
+
+def _parse_usd(raw: str) -> Decimal:
+    cleaned = unescape(raw).replace("$", "").replace(",", "").strip()
+    return number(cleaned)
+
+
+def _parse_pct(raw: str) -> str:
+    cleaned = unescape(raw).strip()
+    if not cleaned.endswith("%"):
+        raise ValueError("invalid percent")
+    number(cleaned[:-1], positive=False)
+    return cleaned
 
 
 def number(value: Any, *, positive: bool = True) -> Decimal:
@@ -198,3 +251,77 @@ def convert(day: date, price: Decimal, gold_source: str) -> dict[str, str]:
                     "source": f"{gold_source} / {source}"}
         reasons.append(reason)
     return unavailable(name, reasons)
+
+
+def cfm_quotes(target: date) -> dict[str, dict[str, str]]:
+    html = request(CFM_URL).decode("utf-8", errors="replace")
+    parsed: dict[str, dict[str, str]] = {}
+    for slug, product, name, detail in CFM_ITEMS:
+        match = re.search(
+            rf'href="/price/{slug}".*?(\d{{4}}-\d{{2}}-\d{{2}})\s+\d{{2}}:\d{{2}}.*?<table[^>]*>(.*?)</table>',
+            html,
+            re.S,
+        )
+        if not match:
+            continue
+        day = date.fromisoformat(match[1])
+        recent(day, target, 10)
+        parser = _TableParser()
+        parser.feed(match[2])
+        parser.close()
+        for row in parser.rows:
+            if len(row) >= 4 and row[0] == product:
+                price = _parse_usd(row[1])
+                pct = _parse_pct(row[3])
+                parsed[name] = {
+                    "name": name, "day": str(day), "value": f"${price:,.2f}",
+                    "detail": detail, "change": pct, "source": "CFM闪存市场",
+                }
+                break
+    if not parsed:
+        raise FetchError("数据校验失败")
+    return parsed
+
+
+def memoryindex_quotes(target: date) -> dict[str, dict[str, str]]:
+    html = request(MEMORYINDEX_URL).decode("utf-8", errors="replace")
+    stamp_match = re.search(r'Last updated.*?dateTime="([0-9T:.Z+-]+)"', html)
+    if not stamp_match:
+        raise FetchError("数据校验失败")
+    stamp = datetime.fromisoformat(stamp_match[1].replace("Z", "+00:00"))
+    day = stamp.astimezone(BEIJING).date() if stamp.utcoffset() is not None else stamp.date()
+    recent(day, target, 4)
+    parsed: dict[str, dict[str, str]] = {}
+    for slug, name, detail in MEMORYINDEX_ITEMS:
+        match = re.search(
+            r">" + re.escape(slug) + r"</span><span[^>]*>\$([0-9,.]+)</span><span[^>]*>([+-]?[0-9.]+%)</span>",
+            html,
+        )
+        if not match:
+            continue
+        price = _parse_usd(match[1])
+        pct = _parse_pct(match[2])
+        parsed[name] = {
+            "name": name, "day": str(day), "value": f"${price:,.2f}",
+            "detail": detail, "change": pct, "source": "MemoryIndex",
+        }
+    if not parsed:
+        raise FetchError("数据校验失败")
+    return parsed
+
+
+def collect_hardware_quotes(target: date) -> list[dict[str, str]]:
+    cards: list[dict[str, str]] = []
+    cfm_data, cfm_reason = checked("存储渠道报价 / CFM闪存市场", lambda: cfm_quotes(target))
+    for _, _, name, _ in CFM_ITEMS:
+        if cfm_data and name in cfm_data:
+            cards.append(cfm_data[name])
+        else:
+            cards.append(unavailable(name, [cfm_reason or "数据校验失败"]))
+    mi_data, mi_reason = checked("存储现货与零售 / MemoryIndex", lambda: memoryindex_quotes(target))
+    for _, name, _ in MEMORYINDEX_ITEMS:
+        if mi_data and name in mi_data:
+            cards.append(mi_data[name])
+        else:
+            cards.append(unavailable(name, [mi_reason or "数据校验失败"]))
+    return cards

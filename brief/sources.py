@@ -1,4 +1,5 @@
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from email.utils import parsedate_to_datetime
@@ -8,11 +9,29 @@ from time import sleep
 from urllib.parse import urlencode
 from xml.etree import ElementTree as ET
 
-from .config import AI, BEIJING, FINANCE, IEEE, NTN_TERMS, SATELLITE_NEWS
+from .config import (
+    AI,
+    AI_MIXED_SOURCES,
+    AI_TERMS,
+    BEIJING,
+    FINANCE,
+    HARDWARE,
+    HARDWARE_TERMS,
+    IEEE,
+    NTN_TERMS,
+    SATELLITE_NEWS,
+)
 from .http import FetchError, checked, get_json, public_url, request
 
 PATH_DATE = re.compile(r"/([0-9]{4})([-/]?)([0-9]{2})\2([0-9]{2})/")
 NTN_PATTERN = re.compile(r"\b(?:" + "|".join(NTN_TERMS) + r")\b", re.IGNORECASE)
+def _keyword_pattern(terms: tuple[str, ...]) -> re.Pattern[str]:
+    parts = [f"(?<![A-Za-z]){term}(?![A-Za-z])" if term.isascii() and term.isalpha() else term for term in terms]
+    return re.compile("|".join(parts), re.IGNORECASE)
+
+
+AI_PATTERN = _keyword_pattern(AI_TERMS)
+HARDWARE_PATTERN = _keyword_pattern(HARDWARE_TERMS)
 OPENALEX_TERMS = ("satellite communication", "non-terrestrial network", "LEO satellite")
 
 
@@ -65,7 +84,8 @@ def date_from_path(values: tuple[str, ...], start: date, target: date) -> date |
     return None
 
 
-def parse_feed(body: bytes, label: str, target: date, days: int, *, ntn: bool) -> list[Entry]:
+def parse_feed(body: bytes, label: str, target: date, days: int, *, ntn: bool = False,
+               matcher: Callable[[str, str], bool] | None = None) -> list[Entry]:
     try:
         root = ET.fromstring(body)
     except ET.ParseError:
@@ -94,16 +114,21 @@ def parse_feed(body: bytes, label: str, target: date, days: int, *, ntn: bool) -
             day = date_from_path((link, field("guid", "id"), *content), start, target)
         title = plain(field("title"), 300)
         excerpt = plain(next((value for value in content if value), ""), 1000)
-        if day is not None and start <= day <= target and title and (not ntn or relevant(f"{title} {excerpt}")):
+        if (day is not None and start <= day <= target and title
+                and (not ntn or relevant(f"{title} {excerpt}"))
+                and (not matcher or matcher(title, excerpt))):
             rows.append(Entry(title, link, label, day, excerpt))
     return sorted(rows, key=lambda row: row.day, reverse=True)[:12]
 
 
 def fetch_feeds(feeds: tuple[tuple[str, str], ...], target: date, days: int,
-                *, ntn: bool = False) -> list[Entry]:
+                *, ntn: bool = False,
+                matcher_for: Callable[[str], Callable[[str, str], bool] | None] | None = None) -> list[Entry]:
     rows = []
     for label, url in feeds:
-        batch, _ = checked(label, lambda: parse_feed(request(url), label, target, days, ntn=ntn))
+        matcher = matcher_for(label) if matcher_for else None
+        batch, _ = checked(label, lambda: parse_feed(request(url), label, target, days,
+                                                     ntn=ntn, matcher=matcher))
         rows.extend(batch or [])
     return rows
 
@@ -173,10 +198,21 @@ def balanced(rows: list[Entry], limit: int, per_source: int) -> list[Entry]:
     return deduplicate(interleaved, limit)
 
 
+def _ai_matcher(label: str) -> Callable[[str, str], bool] | None:
+    if label not in AI_MIXED_SOURCES:
+        return None
+    return lambda title, excerpt: AI_PATTERN.search(f"{title} {excerpt}") is not None
+
+
+def _hardware_matcher(label: str) -> Callable[[str, str], bool] | None:
+    return lambda title, _excerpt: HARDWARE_PATTERN.search(title) is not None
+
+
 def collect_news(target: date, weekly: bool) -> dict[str, list[Entry]]:
     result = {
         "finance": balanced(fetch_feeds(FINANCE, target, 3), 24, 8),
-        "ai": balanced(fetch_feeds(AI, target, 5), 24, 5),
+        "ai": balanced(fetch_feeds(AI, target, 5, matcher_for=_ai_matcher), 30, 5),
+        "hardware": balanced(fetch_feeds(HARDWARE, target, 4, matcher_for=_hardware_matcher), 24, 6),
     }
     if weekly:
         papers = []

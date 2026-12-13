@@ -8,10 +8,14 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
+from .config import REFERENCE_LINKS
 from .http import public_url
 
 ASSETS = Path(__file__).resolve().parent.parent / "site"
-NAMES = {"finance": "财经要闻", "ai": "AI 技术与开源", "papers": "重点论文精讲", "satellite": "标准与产业动态"}
+NAMES = {
+    "finance": "财经要闻", "ai": "AI 技术与开源", "hardware": "硬件与存储行情",
+    "papers": "重点论文精讲", "satellite": "标准与产业动态",
+}
 WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 FX_DETAIL = re.compile(r"1\s*美元\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*人民币")
 
@@ -44,7 +48,7 @@ def _trend_badge(card: dict[str, str]) -> tuple[str, str]:
     if "黄金" in name or "金价" in name:
         tag = "XAU" if "国际" in name else "参考"
         return f'<span class="trend gold-tag">{tag}</span>', "gold"
-    detail = card.get("detail", "").strip()
+    detail = (card.get("change") or card.get("detail") or "").strip()
     if not detail.endswith("%"):
         return "", ""
     try:
@@ -71,34 +75,62 @@ def _quote_foot(card: dict[str, str]) -> str:
     return " · ".join(part for part in parts if part)
 
 
+def _quote_card(card: dict[str, str], extra_class: str = "", missing_text: str = "今日行情数字暂未取到") -> str:
+    name = h(card["name"])
+    if "reason" in card:
+        classes = " ".join(part for part in ("quote", extra_class) if part)
+        body = (f'<div class="quote-top"><h3>{name}</h3><span class="trend flat">暂缺</span></div>'
+                f'<p class="value missing">{h(missing_text)}</p>'
+                f'<p class="quote-foot">{h(card["reason"])}</p>')
+        return f'<article class="{classes}">{body}</article>'
+    badge, kind_class = _trend_badge(card)
+    classes = " ".join(part for part in ("quote", kind_class, extra_class) if part)
+    number_str, unit = _format_value(card["value"], 2)
+    unit_label = "USD/oz" if unit == "美元/金衡盎司" else unit
+    unit_html = f'<span class="unit">{h(unit_label)}</span>' if unit_label else ""
+    body = (f'<div class="quote-top"><h3>{name}</h3>{badge}</div>'
+            f'<p class="value">{h(number_str)}{unit_html}</p>'
+            f'<p class="quote-foot">{h(_quote_foot(card))}</p>')
+    return f'<article class="{classes}">{body}</article>'
+
+
 def market_html(cards: list[dict[str, str]]) -> str:
     result = []
     for card in cards:
-        name = h(card["name"])
-        if "reason" in card:
-            classes = "quote gold" if ("黄金" in card["name"] or "金价" in card["name"]) else "quote"
-            if "人民币" in card["name"]:
-                classes += " gold-wide"
-            body = (f'<div class="quote-top"><h3>{name}</h3><span class="trend flat">暂缺</span></div>'
-                    f'<p class="value missing">今日行情数字暂未取到</p>'
-                    f'<p class="quote-foot">{h(card["reason"])}</p>')
-            result.append(f'<article class="{classes}">{body}</article>')
-            continue
-        badge, kind_class = _trend_badge(card)
-        classes = f"quote {kind_class}".strip()
+        extra = []
+        if "reason" in card and ("黄金" in card["name"] or "金价" in card["name"]):
+            extra.append("gold")
         if "人民币" in card["name"]:
-            classes += " gold-wide"
-        number_str, unit = _format_value(card["value"], 2)
-        unit_label = "USD/oz" if unit == "美元/金衡盎司" else unit
-        unit_html = f'<span class="unit">{h(unit_label)}</span>' if unit_label else ""
-        body = (f'<div class="quote-top"><h3>{name}</h3>{badge}</div>'
-                f'<p class="value">{h(number_str)}{unit_html}</p>'
-                f'<p class="quote-foot">{h(_quote_foot(card))}</p>')
-        result.append(f'<article class="{classes}">{body}</article>')
+            extra.append("gold-wide")
+        result.append(_quote_card(card, " ".join(extra)))
     return "".join(result)
 
 
-def editorial_html(kind: str, section: dict[str, Any]) -> str:
+def hardware_board_html(cards: list[dict[str, str]]) -> str:
+    if not cards:
+        return ""
+    tiles = "".join(_quote_card(card, "hw", "今日参考价暂未取到") for card in cards)
+    return (
+        '<div class="hardware-board">'
+        '<div class="hardware-board-head">'
+        '<strong>存储渠道与海外零售参考价</strong>'
+        '<span>直连 CFM闪存市场 · MemoryIndex 美元报价（非模型推算）</span>'
+        '</div>'
+        f'<div class="hardware-quotes">{tiles}</div>'
+        '</div>'
+    )
+
+
+def _section_head(kind: str) -> str:
+    ref = REFERENCE_LINKS.get(kind)
+    sub = ""
+    if ref and public_url(ref[1]):
+        sub = (f'<a class="section-sub ref-link" href="{h(ref[1])}" '
+               f'target="_blank" rel="noopener noreferrer">参考合集：{h(ref[0])} ↗</a>')
+    return f'<div class="section-head"><h2>{NAMES[kind]}</h2>{sub}</div>'
+
+
+def editorial_html(kind: str, section: dict[str, Any], lead_html: str = "") -> str:
     items = []
     for item in section["items"]:
         entry, notes = item["entry"], item["notes"]
@@ -117,12 +149,12 @@ def editorial_html(kind: str, section: dict[str, Any]) -> str:
                 f'<span class="source-pill {h(kind)}">{h(entry["source"])}</span>{tag}</span>'
                 f'<span class="date-chip">{h(entry["day"])}</span></p>')
         items.append(f'<article class="story">{meta}<h3>{title}</h3>{body}</article>')
-    heading = f'<div class="section-head"><h2>{NAMES[kind]}</h2></div>'
+    heading = _section_head(kind)
     if not items:
-        return f'{heading}<p class="empty">本期暂未取得符合条件的来源。</p>'
+        return f'{heading}{lead_html}<p class="empty">本期暂未取得符合条件的来源。</p>'
     status = "" if section["edited"] else '<p class="empty">中文提炼暂不可用，以下为来源原文摘录。</p>'
-    container = "ai-grid" if kind == "ai" else "stack"
-    return f'{heading}{status}<div class="{container}">{"".join(items)}</div>'
+    container = "ai-grid" if kind in {"ai", "hardware"} else "stack"
+    return f'{heading}{lead_html}{status}<div class="{container}">{"".join(items)}</div>'
 
 
 def render(report: dict[str, Any], archive: list[str]) -> str:
@@ -130,16 +162,26 @@ def render(report: dict[str, Any], archive: list[str]) -> str:
     weekday = WEEKDAYS[date.fromisoformat(day).weekday()]
     weekly = report["weekly"]
     sections = report["sections"]
-    visible_kinds = ("finance", "ai", "papers", "satellite") if weekly else ("finance", "ai")
+    hardware_quotes = report.get("hardware_quotes") or []
+    has_hardware = "hardware" in sections or bool(hardware_quotes)
+    visible_kinds = (("finance", "ai")
+                     + (("hardware",) if has_hardware else ())
+                     + (("papers", "satellite") if weekly else ()))
     total = sum(len(sections.get(kind, {}).get("items", ())) for kind in visible_kinds)
     links = "".join(f'<li><a href="{h(day_link)}.html"'
                     f'{" aria-current=page" if day_link == day else ""}>{h(day_link)}</a></li>'
                     for day_link in archive)
+    finance_sec = sections.get("finance", {"items": [], "edited": True})
+    ai_sec = sections.get("ai", {"items": [], "edited": True})
     choices = [("all", "全部内容"), ("market", "A股与黄金"),
-               ("finance", f"财经要闻 · {len(sections['finance']['items'])}"),
-               ("ai", f"AI 技术与开源 · {len(sections['ai']['items'])}")]
+               ("finance", f"财经要闻 · {len(finance_sec['items'])}"),
+               ("ai", f"AI 技术与开源 · {len(ai_sec['items'])}")]
+    if has_hardware:
+        hw_sec = sections.get("hardware", {"items": [], "edited": True})
+        choices.append(("hardware", f"硬件行情 · {len(hw_sec['items'])}"))
     if weekly:
-        weekly_count = len(sections["papers"]["items"]) + len(sections["satellite"]["items"])
+        weekly_count = (len(sections.get("papers", {}).get("items", ()))
+                        + len(sections.get("satellite", {}).get("items", ())))
         choices.append(("weekly", f"科研周报 · {weekly_count}"))
     filters = "".join(
         f'<button type="button" data-filter="{kind}" aria-pressed="{str(kind == "all").lower()}">{h(label)}</button>'
@@ -151,9 +193,16 @@ def render(report: dict[str, Any], archive: list[str]) -> str:
         '<div class="quotes">' + market_html(report["market"]) + "</div>"
     )
     content = [f'<section data-category="market">{market}</section>']
-    daily_columns = "".join(f'<section data-category="{kind}">{editorial_html(kind, sections[kind])}</section>'
+    daily_columns = "".join(f'<section data-category="{kind}">{editorial_html(kind, sections.get(kind, {"items": [], "edited": True}))}</section>'
                             for kind in ("finance", "ai"))
     content.append(f'<div class="daily-grid">{daily_columns}</div>')
+    if has_hardware:
+        hw_sec = sections.get("hardware", {"items": [], "edited": True})
+        content.append(
+            f'<section data-category="hardware">'
+            f'{editorial_html("hardware", hw_sec, hardware_board_html(hardware_quotes))}'
+            f'</section>'
+        )
     if weekly:
         weekly_head = (
             '<div class="weekly-head">'
@@ -162,7 +211,8 @@ def render(report: dict[str, Any], archive: list[str]) -> str:
             '<span class="section-sub">IEEE · OpenAlex · arXiv · 3GPP NTN</span></div>'
         )
         weekly_body = '<div class="weekly-grid">' + "".join(
-            f'<div>{editorial_html(kind, sections[kind])}</div>' for kind in ("papers", "satellite")
+            f'<div>{editorial_html(kind, sections.get(kind, {"items": [], "edited": True}))}</div>'
+            for kind in ("papers", "satellite")
         ) + "</div>"
         content.append(f'<section class="weekly" data-category="weekly">{weekly_head}{weekly_body}</section>')
     template = Template((ASSETS / "index.html").read_text(encoding="utf-8"))

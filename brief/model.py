@@ -7,10 +7,11 @@ from .sources import Entry
 
 ENDPOINT = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
 MODELS = ("glm-4-flash-250414", "glm-4.7-flash")
-LIMITS = {"finance": (3, 5), "ai": (5, 8), "papers": (5, 5), "satellite": (2, 3)}
+LIMITS = {"finance": (3, 5), "ai": (5, 8), "hardware": (4, 6), "papers": (5, 5), "satellite": (2, 3)}
 TOPICS = {
     "finance": "财经政策、宏观与市场动向；优先收录有实质内容的中国财经资讯，并覆盖国际动向",
-    "ai": "AI 技术、模型、开源工具与研究；排除与 AI 无关的新闻，有合格候选时覆盖多个来源",
+    "ai": "前沿 AI 模型发布（OpenAI、Claude、Gemini、DeepSeek、Qwen、MiniMax 等）、编程工具与开源突破；排除非 AI 新闻，有合格候选时兼顾国内外多个来源",
+    "hardware": "电脑显卡、显存、DDR5/DDR4 内存与固态硬盘/存储的价格波动、渠道供需及重要新品发布；排除纯游戏资讯与手机汽车等无关数码新闻；若原文未写具体价格数字则只写趋势，严禁推测或编造价格",
     "papers": "卫星通信与非地面网络；优先相关性高的正式论文，同时收录有价值的预印本",
     "satellite": "3GPP NTN 标准和卫星产业",
 }

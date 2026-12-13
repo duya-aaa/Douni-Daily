@@ -1,5 +1,7 @@
+import gzip
 import json
 import logging
+from zlib import error as ZlibError
 from collections.abc import Callable
 from decimal import Decimal
 from http.client import HTTPException
@@ -44,6 +46,14 @@ def request(url: str, *, timeout: int = 12, payload: dict | None = None,
             content = response.read(4_000_001)
             if len(content) > 4_000_000:
                 raise FetchError("响应过大")
+            encoding = response.headers.get("Content-Encoding", "").lower()
+            if encoding == "gzip" or content.startswith(b"\x1f\x8b"):
+                try:
+                    content = gzip.decompress(content)
+                except (OSError, EOFError, ZlibError):
+                    raise FetchError("数据校验失败") from None
+                if len(content) > 4_000_000:
+                    raise FetchError("响应过大")
             return content
     except HTTPError as error:
         reason = {429: "限流", 401: "鉴权失败", 403: "访问受限", 418: "访问受限"}.get(error.code)

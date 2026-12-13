@@ -21,6 +21,8 @@
   --gold-soft: #fdf6e7;
   --violet: #5a4b8c;
   --violet-soft: #f0edf9;
+  --copper: #9b4d19;
+  --copper-soft: #faefe6;
   --shadow: 0 2px 10px rgba(24, 42, 36, 0.04);
   --shadow-hover: 0 6px 18px rgba(24, 42, 36, 0.08);
 }
@@ -48,6 +50,8 @@
     --gold-soft: #2b2313;
     --violet: #b6a6eb;
     --violet-soft: #2a243d;
+    --copper: #eba06c;
+    --copper-soft: #362519;
     --shadow: 0 2px 12px rgba(0, 0, 0, 0.25);
     --shadow-hover: 0 8px 22px rgba(0, 0, 0, 0.4);
   }
@@ -242,6 +246,16 @@ a {
   color: var(--muted);
 }
 
+.ref-link {
+  color: var(--link);
+  font-weight: 500;
+}
+
+.ref-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
 /* 行情 Bento 网格 */
 .quotes {
   display: grid;
@@ -391,6 +405,7 @@ a {
 
 .source-pill.finance { background: var(--link-soft); color: var(--link); }
 .source-pill.ai { background: var(--violet-soft); color: var(--violet); }
+.source-pill.hardware { background: var(--copper-soft); color: var(--copper); }
 .source-pill.papers { background: var(--accent-soft); color: var(--accent); }
 .source-pill.satellite { background: var(--gold-soft); color: var(--gold); }
 
@@ -538,14 +553,53 @@ a {
   color: var(--muted);
 }
 
+/* 硬件与存储置顶报价卡 */
+.hardware-board {
+  margin-bottom: 0.85rem;
+  padding: 0.95rem 1.05rem;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: var(--surface-tint);
+}
+
+.hardware-board-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+}
+
+.hardware-board-head strong {
+  font-size: 0.9rem;
+  color: var(--ink);
+}
+
+.hardware-board-head span {
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.hardware-quotes {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.quote.hw {
+  padding: 0.8rem 0.9rem;
+}
+
 @media (max-width: 960px) {
   .quotes { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .hardware-quotes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .daily-grid, .weekly-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 600px) {
   .shell { width: calc(100% - 24px); }
-  .quotes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .quotes, .hardware-quotes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .quote.gold-wide { grid-column: span 2; }
   .weekly { padding: 1rem; }
 }

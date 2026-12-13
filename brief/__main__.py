@@ -8,7 +8,7 @@ from typing import Any
 
 from .config import BEIJING
 from .http import LOG
-from .market import collect_market
+from .market import collect_hardware_quotes, collect_market
 from .model import summarize
 from .site import build
 from .sources import collect_news
@@ -38,11 +38,13 @@ def load_key(path: Path) -> str:
 def generate(day: date, key: str, *, force: bool = False) -> dict[str, Any]:
     weekly = include_weekly(day, force)
     market = collect_market(day)
+    hardware_quotes = collect_hardware_quotes(day)
     sections = {}
     for kind, entries in collect_news(day, weekly).items():
         items, edited = summarize(kind, entries, key)
         sections[kind] = {"items": [asdict(item) for item in items], "edited": edited}
-    return {"date": str(day), "weekly": weekly, "market": market, "sections": sections}
+    return {"date": str(day), "weekly": weekly, "market": market,
+            "hardware_quotes": hardware_quotes, "sections": sections}
 
 
 def main() -> None:

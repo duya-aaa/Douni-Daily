@@ -1,9 +1,11 @@
+import gzip
 import json
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from html.parser import HTMLParser
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import call, patch
 from urllib.error import HTTPError
@@ -203,7 +205,7 @@ class OfflineTests(unittest.TestCase):
         labels = ("Hugging Face Blog", "Hacker News", "GitHub AI & ML")
         rows = [sources.Entry(f"{label} {n}", f"https://example.org/{index}/{n}", label, MONDAY, "")
                 for index, (label, size) in enumerate(zip(labels, (11, 12, 6))) for n in range(size)]
-        with patch("brief.sources.fetch_feeds", side_effect=[[], rows]):
+        with patch("brief.sources.fetch_feeds", side_effect=[[], rows, []]):
             result = sources.collect_news(MONDAY, False)["ai"]
         self.assertEqual([row.source for row in result[:6]], list(labels) * 2)
         self.assertEqual([sum(row.source == label for row in result) for label in labels], [5, 5, 5])
@@ -279,6 +281,7 @@ class OfflineTests(unittest.TestCase):
             self.assertFalse(include_weekly(MONDAY + timedelta(days=offset)))
         self.assertTrue(include_weekly(TUESDAY, force=True))
         with patch("brief.__main__.collect_market", return_value=[]), \
+             patch("brief.__main__.collect_hardware_quotes", return_value=[]), \
              patch("brief.__main__.collect_news", wraps=sources.collect_news), \
              patch("brief.sources.fetch_feeds", return_value=[]), \
              patch("brief.sources.openalex", return_value=[]), patch("brief.sources.arxiv", return_value=[]):
@@ -360,3 +363,84 @@ class OfflineTests(unittest.TestCase):
         self.assertIn('<div class="paper-row"><dt>问题</dt><dd>干扰大</dd></div>', page)
         css = (Path(__file__).resolve().parent.parent / "site" / "style.css").read_text(encoding="utf-8")
         self.assertIn("@media (prefers-color-scheme: dark)", css)
+
+    def test_http_decompresses_gzip_payload(self) -> None:
+        raw_xml = b"<rss><channel><item><title>DeepMind</title></item></channel></rss>"
+        compressed = gzip.compress(raw_xml)
+        mock_resp = BytesIO(compressed)
+        mock_resp.headers = {"Content-Encoding": "gzip"}
+        mock_resp.__enter__ = lambda s: s
+        mock_resp.__exit__ = lambda s, *args: None
+        with patch("brief.http.urlopen", return_value=mock_resp):
+            self.assertEqual(http.request("https://example.org/rss.xml"), raw_xml)
+
+    def test_ai_and_hardware_keyword_filters(self) -> None:
+        rss_mixed = """<rss version="2.0"><channel>
+        <item><title>F1赛历变更</title><link>https://example.org/f1</link>
+        <pubDate>Mon, 07 Dec 2026 01:00:00 GMT</pubDate></item>
+        <item><title>GPT-6.3 Astra发布与DeepSeek推理升级</title><link>https://example.org/gpt</link>
+        <pubDate>Mon, 07 Dec 2026 01:00:00 GMT</pubDate></item>
+        <item><title>NAND现货价暴跌与RTX 5070行情</title><link>https://example.org/gpu</link>
+        <pubDate>Mon, 07 Dec 2026 01:00:00 GMT</pubDate></item>
+        </channel></rss>""".encode("utf-8")
+        ai_rows = sources.parse_feed(rss_mixed, "极客公园", MONDAY, 5,
+                                     matcher=sources._ai_matcher("极客公园"))
+        self.assertEqual([r.url for r in ai_rows], ["https://example.org/gpt"])
+        hw_rows = sources.parse_feed(rss_mixed, "超能网", MONDAY, 4,
+                                     matcher=sources._hardware_matcher("超能网"))
+        self.assertEqual([r.url for r in hw_rows], ["https://example.org/gpu"])
+        self.assertIsNone(sources._ai_matcher("OpenAI News"))
+
+    def test_hardware_quotes_parse_cfm_memoryindex_and_partial_failure(self) -> None:
+        cfm_html = """
+        <a href="/price/ddrchannel">内存条(渠道市场)</a><span>2026-12-07 11:00</span>
+        <table><tr><th>DDR5 UDIMM 16GB 5600</th><td>$ 190.00</td><td>-5.00</td><td>-2.56%</td></tr></table>
+        <a href="/price/ssdchannel">SSD(渠道市场)</a><span>2026-12-07 11:00</span>
+        <table><tr><th>SSD(PCIe 4.0) 1TB</th><td>$ 110.00</td><td>-4.00</td><td>-3.51%</td></tr></table>
+        """.encode("utf-8")
+        mi_html = """
+        Last updated <time dateTime="2026-12-08T01:00:00.000Z">2026-12-08</time>
+        <span>RTL-32G</span><span>$1,099.00</span><span>+1.71%</span>
+        <span>NAND-TLC-512G</span><span>$12.78</span><span>-8.01%</span>
+        """.encode("utf-8")
+        with patch("brief.market.request", side_effect=[cfm_html, mi_html]):
+            cards = market.collect_hardware_quotes(TUESDAY)
+        self.assertEqual([(c["name"], c["value"], c["change"]) for c in cards], [
+            ("渠道 DDR5 16GB", "$190.00", "-2.56%"),
+            ("渠道 1TB SSD", "$110.00", "-3.51%"),
+            ("海外零售 DDR5 32G", "$1,099.00", "+1.71%"),
+            ("512Gb TLC 闪存颗粒", "$12.78", "-8.01%"),
+        ])
+        with patch("brief.market.request", side_effect=[http.FetchError("超时"), mi_html]), \
+             self.assertLogs("industry-brief", "WARNING"):
+            partial = market.collect_hardware_quotes(TUESDAY)
+        self.assertEqual(partial[0], {"name": "渠道 DDR5 16GB", "reason": "超时"})
+        self.assertEqual(partial[2]["value"], "$1,099.00")
+
+    def test_hardware_section_renders_pinned_board_and_filters(self) -> None:
+        hw_entry = {"title": "NAND现货下跌", "url": "https://example.org/nand", "source": "超能网", "day": str(MONDAY)}
+        report = {
+            "date": str(MONDAY),
+            "weekly": False,
+            "market": [],
+            "hardware_quotes": [
+                {"name": "渠道 DDR5 16GB", "day": str(MONDAY), "value": "$190.00",
+                 "detail": "5600 渠道本周价 · 美元", "change": "-2.56%", "source": "CFM闪存市场"},
+                {"name": "渠道 1TB SSD", "reason": "网络错误"},
+            ],
+            "sections": {
+                "finance": {"edited": True, "items": []},
+                "ai": {"edited": True, "items": []},
+                "hardware": {"edited": True, "items": [
+                    {"entry": hw_entry, "notes": ["闪存现货本周回调。"], "category": "存储报价"},
+                ]},
+            },
+        }
+        page = render(report, [str(MONDAY)])
+        self.assertIn("硬件与存储行情", page)
+        self.assertIn("硬件行情 · 1", page)
+        self.assertIn("$190.00", page)
+        self.assertIn('<span class="trend down">-2.56%</span>', page)
+        self.assertIn("今日参考价暂未取到", page)
+        self.assertIn("芝士华莱士", page)
+        self.assertIn("黑鸦Heya", page)
