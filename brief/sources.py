@@ -17,6 +17,7 @@ from .config import (
     FINANCE,
     HARDWARE,
     HARDWARE_TERMS,
+    HF_ORGS,
     IEEE,
     NTN_TERMS,
     SATELLITE_NEWS,
@@ -208,11 +209,84 @@ def _hardware_matcher(label: str) -> Callable[[str, str], bool] | None:
     return lambda title, _excerpt: HARDWARE_PATTERN.search(title) is not None
 
 
+def hn_hot(target: date) -> list[Entry]:
+    data = get_json("https://hn.algolia.com/api/v1/search?tags=front_page")
+    start = target - timedelta(days=5)
+    rows = []
+    for hit in data.get("hits") or []:
+        if not isinstance(hit, dict):
+            continue
+        title = plain(hit.get("title") or "", 300)
+        object_id = str(hit.get("objectID") or "").strip()
+        link = hit.get("url") or (f"https://news.ycombinator.com/item?id={object_id}" if object_id else "")
+        if not title or not public_url(link):
+            continue
+        try:
+            day = source_date(hit.get("created_at") or "")
+        except (ValueError, TypeError, OverflowError):
+            continue
+        if not start <= day <= target or not AI_PATTERN.search(f"{title} {link}"):
+            continue
+        points = int(hit.get("points") or 0)
+        rows.append((points, Entry(title, link, "Hacker News", day, f"Hacker News 热榜（{points} 赞）：{title}")))
+    return [row for _, row in sorted(rows, key=lambda item: (item[0], item[1].day), reverse=True)[:8]]
+
+
+def _hf_org_models(org: str, target: date) -> tuple[tuple[int, int, date], Entry] | None:
+    start = target - timedelta(days=3)
+    query = urlencode({"author": org, "sort": "lastModified", "direction": "-1", "limit": 5})
+    models = get_json(f"https://huggingface.co/api/models?{query}")
+    if not isinstance(models, list):
+        raise ValueError("invalid model list")
+    best: tuple[tuple[int, int, date], Entry] | None = None
+    for item in models:
+        if not isinstance(item, dict):
+            continue
+        model_id = str(item.get("id") or "").strip()
+        link = f"https://huggingface.co/{model_id}"
+        if not model_id or not public_url(link):
+            continue
+        try:
+            day = source_date(item.get("lastModified") or "")
+        except (ValueError, TypeError, OverflowError):
+            continue
+        if not start <= day <= target:
+            continue
+        likes = int(item.get("likes") or 0)
+        downloads = int(item.get("downloads") or 0)
+        pipeline = str(item.get("pipeline_tag") or "").strip()
+        note = f"（任务：{pipeline}）" if pipeline else ""
+        entry = Entry(
+            f"{model_id} 开源模型上新",
+            link,
+            "Hugging Face 开源上新",
+            day,
+            f"开源机构 {org} 于 {day} 发布或更新模型 {model_id}{note}，当前 {likes} likes。",
+        )
+        score = (likes, downloads, day)
+        if best is None or score > best[0]:
+            best = (score, entry)
+    return best
+
+
+def hf_releases(target: date) -> list[Entry]:
+    picked: list[tuple[tuple[int, int, date], Entry]] = []
+    for org in HF_ORGS:
+        row, _ = checked(f"Hugging Face / {org}", lambda: _hf_org_models(org, target))
+        if row is not None:
+            picked.append(row)
+    return [entry for _, entry in sorted(picked, key=lambda item: item[0], reverse=True)[:8]]
+
+
 def collect_news(target: date, weekly: bool) -> dict[str, list[Entry]]:
+    finance_rows = fetch_feeds(FINANCE, target, 3)
+    hn_rows, _ = checked("Hacker News 热榜", lambda: hn_hot(target))
+    ai_rows = (hn_rows or []) + fetch_feeds(AI, target, 5, matcher_for=_ai_matcher) + hf_releases(target)
+    hardware_rows = fetch_feeds(HARDWARE, target, 4, matcher_for=_hardware_matcher)
     result = {
-        "finance": balanced(fetch_feeds(FINANCE, target, 3), 24, 8),
-        "ai": balanced(fetch_feeds(AI, target, 5, matcher_for=_ai_matcher), 30, 5),
-        "hardware": balanced(fetch_feeds(HARDWARE, target, 4, matcher_for=_hardware_matcher), 24, 6),
+        "finance": balanced(finance_rows, 24, 8),
+        "ai": balanced(ai_rows, 30, 5),
+        "hardware": balanced(hardware_rows, 24, 6),
     }
     if weekly:
         papers = []

@@ -14,6 +14,7 @@ AI = (
     ("量子位", "https://www.qbitai.com/feed"),
     ("极客公园", "https://www.geekpark.net/rss"),
     ("Hugging Face Blog", "https://huggingface.co/blog/feed.xml"),
+    ("MarkTechPost", "https://www.marktechpost.com/feed/"),
     ("TechCrunch AI", "https://techcrunch.com/category/artificial-intelligence/feed/"),
     ("The Verge AI", "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml"),
     ("Simon Willison", "https://simonwillison.net/atom/everything/"),
@@ -27,6 +28,7 @@ HARDWARE = (
     ("Tom's Hardware", "https://www.tomshardware.com/feeds/rss2/all.xml"),
 )
 AI_MIXED_SOURCES = frozenset({"极客公园", "Hacker News"})
+HF_ORGS = ("deepseek-ai", "Qwen", "MiniMaxAI", "moonshotai", "zai-org")
 AI_TERMS = (
     r"ai", r"llm", r"agent", r"gpt", r"claude", r"gemini", r"deepseek", r"qwen",
     r"minimax", r"kimi", r"openai", r"anthropic", r"deepmind", r"codex",

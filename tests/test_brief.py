@@ -205,7 +205,9 @@ class OfflineTests(unittest.TestCase):
         labels = ("Hugging Face Blog", "Hacker News", "GitHub AI & ML")
         rows = [sources.Entry(f"{label} {n}", f"https://example.org/{index}/{n}", label, MONDAY, "")
                 for index, (label, size) in enumerate(zip(labels, (11, 12, 6))) for n in range(size)]
-        with patch("brief.sources.fetch_feeds", side_effect=[[], rows, []]):
+        with patch("brief.sources.fetch_feeds", side_effect=[[], rows, []]), \
+             patch("brief.sources.hn_hot", return_value=[]), \
+             patch("brief.sources.hf_releases", return_value=[]):
             result = sources.collect_news(MONDAY, False)["ai"]
         self.assertEqual([row.source for row in result[:6]], list(labels) * 2)
         self.assertEqual([sum(row.source == label for row in result) for label in labels], [5, 5, 5])
@@ -239,6 +241,8 @@ class OfflineTests(unittest.TestCase):
 
     def test_openalex_cooldown_is_between_topic_requests(self) -> None:
         with patch("brief.sources.fetch_feeds", return_value=[]), \
+             patch("brief.sources.hn_hot", return_value=[]), \
+             patch("brief.sources.hf_releases", return_value=[]), \
              patch("brief.sources.openalex", return_value=[]) as fetch, \
              patch("brief.sources.arxiv", return_value=[]), patch("brief.sources.sleep") as delay:
             sources.collect_news(MONDAY, True)
@@ -284,6 +288,8 @@ class OfflineTests(unittest.TestCase):
              patch("brief.__main__.collect_hardware_quotes", return_value=[]), \
              patch("brief.__main__.collect_news", wraps=sources.collect_news), \
              patch("brief.sources.fetch_feeds", return_value=[]), \
+             patch("brief.sources.hn_hot", return_value=[]), \
+             patch("brief.sources.hf_releases", return_value=[]), \
              patch("brief.sources.openalex", return_value=[]), patch("brief.sources.arxiv", return_value=[]):
             monday = generate(MONDAY, "")
             tuesday = generate(TUESDAY, "")
@@ -444,3 +450,37 @@ class OfflineTests(unittest.TestCase):
         self.assertIn("今日参考价暂未取到", page)
         self.assertIn("芝士华莱士", page)
         self.assertIn("黑鸦Heya", page)
+
+    def test_hn_hot_filters_ai_and_handles_missing_url(self) -> None:
+        payload = {"hits": [
+            {"objectID": "10", "title": "Arm licensing update", "url": "https://example.org/arm",
+             "points": 900, "created_at": "2026-12-07T12:00:00Z"},
+            {"objectID": "11", "title": "Ask HN: DeepSeek coding tips", "url": None,
+             "points": 120, "created_at": "2026-12-07T12:00:00Z"},
+            {"objectID": "12", "title": "DeepSeek-v4.1-Flash-1214", "url": "https://api-docs.deepseek.com/zh-cn/updates/",
+             "points": 1858, "created_at": "2026-12-07T12:40:17Z"},
+        ]}
+        with patch("brief.sources.get_json", return_value=payload):
+            rows = sources.hn_hot(TUESDAY)
+        self.assertEqual([(row.title, row.url) for row in rows], [
+            ("DeepSeek-v4.1-Flash-1214", "https://api-docs.deepseek.com/zh-cn/updates/"),
+            ("Ask HN: DeepSeek coding tips", "https://news.ycombinator.com/item?id=11"),
+        ])
+        self.assertIn("1858 赞", rows[0].excerpt)
+
+    def test_hf_releases_picks_top_model_per_org_day_and_handles_failures(self) -> None:
+        ds_models = [
+            {"id": "deepseek-ai/DeepSeek-V4.1-Flash-1214", "lastModified": "2026-12-07T15:00:11.000Z",
+             "likes": 1999, "downloads": 0, "pipeline_tag": "text-generation"},
+            {"id": "deepseek-ai/DeepSeek-V4.1-Flash-1214-FP8", "lastModified": "2026-12-07T16:00:00.000Z",
+             "likes": 50, "downloads": 0, "pipeline_tag": "text-generation"},
+            {"id": "deepseek-ai/Old-Model", "lastModified": "2026-11-01T00:00:00.000Z",
+             "likes": 9999, "downloads": 9999},
+        ]
+        with patch("brief.sources.HF_ORGS", ("deepseek-ai", "Qwen")), \
+             patch("brief.sources.get_json", side_effect=[ds_models, http.FetchError("超时")]), \
+             self.assertLogs("industry-brief"):
+            rows = sources.hf_releases(TUESDAY)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].url, "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214")
+        self.assertIn("1999 likes", rows[0].excerpt)
